@@ -435,6 +435,14 @@ fn feed_rr_rt_blend(h: u64, cap: Option<f32>, f: &mut Feed) -> bool {
     any
 }
 
+fn feed_wide_joins(mode: u8, h: u64, f: &mut Feed) -> bool {
+    let on = super::lower::wide_joins_in(mode, h);
+    if on {
+        f.u64(WIDE_JOINS_TAG);
+    }
+    on
+}
+
 /// The programs whose legacy multiplies are translated soundly ([`super::with_sound_legacy_muls`]):
 /// the ray traced reflection and lighting denoisers and the bloom and corona passes.
 const SOUND_LEGACY_MULS: &[u64] = include!("by_hash/sound_legacy_muls.rs");
@@ -1203,10 +1211,7 @@ fn rules_for_in(container: &[u8], sound_legacy_muls: &[u64]) -> [u8; 32] {
         any = true;
     }
     any |= feed_rr_rt_blend(h, rr_rt_blend(), &mut f);
-    if super::lower::wide_joins_switch() == 1 && super::lower::WIDE_JOIN_PROGRAMS.contains(&h) {
-        f.u64(WIDE_JOINS_TAG);
-        any = true;
-    }
+    any |= feed_wide_joins(super::lower::wide_joins_switch(), h, &mut f);
     let features = program.as_ref().map_or(crate::gfx10::Features::ALL, |p| {
         let (code, patched) = (crate::gfx10::scan_features(&p.code), crate::gfx10::scan_features(&p.patched_code()));
         crate::gfx10::Features {
@@ -1808,6 +1813,29 @@ mod tests {
         }
         assert!(!lowering_of(0xfd67_a8f1_ed9d_bd53).bounded_scalar_reads);
         assert_eq!(BOUNDED_SCALAR_READS.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod wide_joins_cache_tests {
+    use super::*;
+
+    #[test]
+    fn wide_joins_key_every_program_they_change() {
+        let digest = |mode, h| {
+            let mut f = Feed(blake3::Hasher::new());
+            if feed_wide_joins(mode, h, &mut f) { *f.0.finalize().as_bytes() } else { NO_RULES }
+        };
+        let listed = super::super::lower::WIDE_JOIN_PROGRAMS[0];
+        let other = !listed;
+        assert!(!super::super::lower::WIDE_JOIN_PROGRAMS.contains(&other));
+        for h in [listed, other] {
+            assert_eq!(digest(0, h), NO_RULES);
+            assert_ne!(digest(2, h), NO_RULES, "`all` changes every program");
+        }
+        assert_eq!(digest(1, other), NO_RULES);
+        // The listed programs are translated alike under both.
+        assert_eq!(digest(1, listed), digest(2, listed));
     }
 }
 
