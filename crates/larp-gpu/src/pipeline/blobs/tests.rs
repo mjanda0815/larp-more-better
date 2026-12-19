@@ -463,6 +463,46 @@ fn corrupt_or_refused_blob_is_repaired_once_and_other_scope_stays_warm() {
     driver.assert_calls(&[Call::Accepted(BLOB_A), Call::Accepted(BLOB_B)]);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_blob_another_process_locks_is_neither_replaced_nor_forgotten() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let scratch = Scratch::new();
+    let store = disk(&scratch.0, A);
+    write(store.entries.as_deref().unwrap(), PSO, BLOB_A, false);
+    assert!(store.on_disk(PSO));
+    let path = entry(&store);
+    let whole = fs::read(&path).unwrap();
+
+    let lock = RefCell::new(Some(fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap()));
+    let made = pipeline_in(
+        Some(&store),
+        PSO,
+        "graphics",
+        |cached| {
+            assert_eq!(cached, None);
+            // Let go before the new blob is offered: only the choice not to replace keeps the entry.
+            lock.take();
+            Ok(Arc::<[u8]>::from(BLOB_B))
+        },
+        |pso| Ok(pso.clone()),
+    );
+    assert_eq!(&*made.unwrap(), BLOB_B);
+    assert!(lock.borrow().is_none());
+    let began = Instant::now();
+    while !store.pending.lock().unwrap().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(5), "the writer did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read(&path).unwrap(), whole);
+    assert!(store.on_disk(PSO));
+
+    let driver = Driver::default();
+    driver.request(&store, BLOB_A, false);
+    driver.assert_calls(&[Call::Accepted(BLOB_A)]);
+}
+
 #[test]
 fn wine_preserves_existing_blob_paths_and_reads() {
     let scratch = Scratch::new();
